@@ -14,10 +14,21 @@
     button:disabled { opacity: 0.5; cursor: default; }
     p { margin: 12px 0 0; }
     progress { width: 100%; margin-top: 12px; accent-color: #1a5fb4; }
+    section { margin-top: 14px; padding-top: 12px; border-top: 1px solid light-dark(#ddd, #444); }
+    section p { margin: 0 0 6px; }
+    label { display: flex; gap: 6px; align-items: baseline; margin-bottom: 6px; }
+    input { accent-color: #1a5fb4; }
+    a { color: light-dark(#1a5fb4, #8ab8f0); }
     .error { color: light-dark(#b3261e, #ffb4ab); }
   </style>
   <button id="toggle" disabled>このページを翻訳</button>
   <progress id="progress" hidden></progress>
   <p id="message" role="status"></p>
+  <section id="dictionary" hidden>
+    <p id="usage" hidden></p>
+    <p id="notice" class="error" hidden></p>
+    <label><input id="record" type="checkbox" checked>このサイトの訳を辞書に記録する</label>
+    <a id="edit" target="_blank">辞書を編集・保存先を変更</a>
+  </section>
   <script type="module" src="popup.js"></script>
 </html>
