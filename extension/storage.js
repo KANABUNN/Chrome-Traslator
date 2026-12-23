@@ -165,9 +165,9 @@ export function changeBook(site, edit) {
   return exclusively(async () => changeIn(await currentStore(), site, edit));
 }
 
-/** 翻訳した文を辞書に加える．フォルダに保存できなければ，ブラウザーの中に残しておく． */
-export function appendEntries(site, entries) {
-  const add = (book) => (book.entries = merge(book.entries, entries));
+/** 項目を辞書に加える（overwrite は merge を参照）．フォルダに保存できなければ，ブラウザーの中に残しておく． */
+export function appendEntries(site, entries, overwrite = false) {
+  const add = (book) => (book.entries = merge(book.entries, entries, overwrite));
   return exclusively(async () => changeIn(await currentStore(), site, add).catch(() => changeIn(inBrowser, site, add)));
 }
 
@@ -186,6 +186,7 @@ async function changeIn(store, site, edit) {
   const book = await readBook(store, site);
   edit(book);
   await store.write(site, book);
+  if (store !== inBrowser) await inBrowser.remove(site); // 一時保存した分も，いまの書き込みに含まれている
 }
 
 async function readBook(store, site) {
@@ -198,11 +199,11 @@ async function readBook(store, site) {
   return combined;
 }
 
-/** フォルダの辞書に，ブラウザーの中に一時保存した分を加える． */
+/** フォルダの辞書に，ブラウザーの中に一時保存した分を加える．同じ文をどちらでも直していたら，後から直した一時保存のほうを残す． */
 const combine = (book, waiting) => ({
   ...book,
   record: book.record && waiting.record,
-  entries: merge(book.entries, waiting.entries),
+  entries: merge(book.entries, waiting.entries, true),
 });
 
 /** 翻訳中の記録と編集画面での変更が重なって消えないよう，1つずつ実行する． */

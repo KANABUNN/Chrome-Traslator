@@ -24,13 +24,16 @@ export class Dictionary {
     if (!(RANK[this.#samples.get(shape)?.by] > RANK[entry.by])) this.#samples.set(shape, entry);
   }
 
-  /** 英文の和訳を返す．by より優先順位の低い訳は使わない．使える訳がなければ undefined を返す． */
+  /**
+   * 英文の和訳を返す．by より優先順位の低い訳は使わない．使える訳がなければ undefined を返す．
+   * 数字だけが違う文の訳のほうが優先順位が高ければ，その数字を入れ替えて使う．
+   */
   find(en, by) {
     const usable = (entry) => entry && RANK[entry.by] >= RANK[by] && !findFault(entry.en, entry.ja);
-    const entry = this.#entries.get(en);
-    if (usable(entry)) return entry.ja;
-    const sample = this.#samples.get(shapeOf(en));
-    return usable(sample) ? swapNumbers(sample, en) : undefined;
+    const [best] = [this.#entries.get(en), this.#samples.get(shapeOf(en))]
+      .filter(usable)
+      .sort((a, b) => RANK[b.by] - RANK[a.by]);
+    return best && (best.en === en ? best.ja : swapNumbers(best, en));
   }
 }
 

@@ -38,7 +38,7 @@ function render(status) {
   else if (status.failed) show(`${status.failed}か所を翻訳できませんでした（${status.error}）`, true);
   else if (status.remaining) show('翻訳しています…');
   else if (!status.done) show('翻訳できる英文が見つかりませんでした．');
-  else show('表示中の部分を翻訳しました．続きはスクロールすると翻訳します．');
+  else show('表示中の部分を翻訳しました．続きはスクロールすると翻訳します．訳は，右クリックのメニューから直せます．');
 }
 
 async function translatePage() {

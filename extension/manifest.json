@@ -2,9 +2,9 @@
   "manifest_version": 3,
   "name": "英日ページ翻訳（試作）",
   "description": "英語のページを，レイアウトやリンクを保ったまま日本語に置き換えます．翻訳はChromeの内蔵機能を使い，端末内で行います．",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "minimum_chrome_version": "138",
-  "permissions": ["activeTab", "scripting", "offscreen", "unlimitedStorage"],
+  "permissions": ["activeTab", "scripting", "offscreen", "contextMenus", "unlimitedStorage"],
   "optional_host_permissions": ["*://*/*"],
   "incognito": "split",
   "action": {
