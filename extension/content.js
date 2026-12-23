@@ -22,8 +22,13 @@
   let added = 0; // 新しく訳した文の数
   let error = null;
   let queue = []; // 翻訳待ちの段落
-  let waiting = new Map(); // 要素 → その中の，まだ画面から遠い段落
-  let units = new Map(); // 要素 → その直下にある段落の集合
+
+  // ページ内で画面が切り替わると，前の画面の要素が外れる．ページが捨てたものはメモリから消えるよう，弱い参照だけで覚える．
+  // ページが取っておいて付け直すもの（ツールチップなど）は，すぐに訳を表示できるよう，外れている間も覚えておく
+  const refs = new Set(); // すべての段落への WeakRef
+  const cleaner = new FinalizationRegistry((ref) => refs.delete(ref)); // メモリから消えた段落を，refs からも除く
+  let waiting = new WeakMap(); // 要素 → その中の，まだ画面から遠い段落への WeakRef
+  let units = new WeakMap(); // 要素 → その直下にある段落の集合
   let owners = new WeakMap(); // ノード → そのノードを含む段落
   let resets = new WeakMap(); // 要素 → 訳した直後にページ側が書き換えた回数
   const labelled = new WeakSet(); // lang="ja" を付けた要素
@@ -33,7 +38,8 @@
   const elementOf = (box) => (box instanceof ShadowRoot ? box.host : box);
   const isUrl = (text) => /^\s*(?:https?:\/\/|www\.)\S+\s*$/.test(text);
   const hasEnglish = (text) => /[A-Za-z]{2}/.test(text);
-  const allUnits = () => [...units.values()].flatMap((group) => [...group]);
+  const alive = (group) => [...group].map((ref) => ref.deref()).filter((unit) => unit && !unit.released);
+  const allUnits = () => alive(refs);
 
   // ---- 段落を集める ----
 
@@ -121,9 +127,12 @@
     unit.nodes = describe(run, unit);
     if (!units.has(container)) units.set(container, new Set());
     units.get(container).add(unit);
+    const ref = new WeakRef(unit);
+    refs.add(ref);
+    cleaner.register(unit, ref);
 
     if (!waiting.has(host)) waiting.set(host, []);
-    waiting.get(host).push(unit);
+    waiting.get(host).push(ref);
     nearby.observe(host);
   }
 
@@ -173,15 +182,15 @@
     const group = waiting.get(host) ?? [];
     waiting.delete(host);
     nearby.unobserve(host);
-    return group;
+    return alive(group);
   }
 
   /** ページ全体を訳している間は，翻訳待ちの段落が足りなければ，画面から遠い段落を加える． */
   function fillQueue() {
     if (!whole) return;
-    for (const host of waiting.keys()) {
+    for (const { host } of allUnits()) {
       if (queue.length >= BATCH) return;
-      if (host.checkVisibility()) queue.push(...take(host)); // 隠れている段落は，表示されたときに訳す
+      if (waiting.has(host) && host.checkVisibility()) queue.push(...take(host)); // 隠れている段落は，表示されたときに訳す
     }
   }
 
@@ -448,7 +457,7 @@
     chrome.runtime.sendMessage({ to: 'background', type: 'menu' });
     observer.observe(document.documentElement, OBSERVED); // bodyごと差し替えるサイトがあるので，その外側を見る
     collect(document.body);
-    located = !waiting.size;
+    located = !allUnits().length;
   }
 
   function restore() {
@@ -459,8 +468,8 @@
     timer = null;
     dirty.clear();
     queue = [];
-    waiting = new Map();
-    for (const container of [...units.keys()].reverse()) release(container);
+    waiting = new WeakMap();
+    for (const container of new Set(allUnits().reverse().map((unit) => unit.container))) release(container);
     owners = new WeakMap();
     resets = new WeakMap();
   }
@@ -482,7 +491,7 @@
       translateQueue();
     }
     if (message.type === 'pause') whole = false;
-    const all = allUnits().filter(({ host }) => host.isConnected); // ページ内で画面が切り替わると，前の画面の段落も残っている
+    const all = allUnits().filter(({ container }) => container.isConnected); // ページから外れた段落も，まだ残っていることがある
     reply({
       active,
       whole,
