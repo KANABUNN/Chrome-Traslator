@@ -12,6 +12,7 @@ const site = tab.url ? siteOf(tab.url) : null; // Chromeの設定画面などで
 const ask = (type) => chrome.tabs.sendMessage(tab.id, { type });
 
 let active = false;
+let whole = false; // ページ全体を翻訳している途中か
 
 function show(text, isError = false) {
   message.textContent = text;
@@ -27,18 +28,25 @@ function showIf(element, text) {
 
 /** ページ側の状態を表示する．まだ翻訳していないページでは status が null になる． */
 function render(status) {
+  const { done = 0, failed = 0, left = 0, remaining } = status ?? {}; // 訳した段落，訳せなかった段落，まだの段落の数
   active = status?.active ?? false;
+  whole = status?.whole ?? false;
   button.disabled = false;
   button.textContent = active ? '原文に戻す' : 'このページを翻訳';
-  progress.hidden = !active || !status.remaining;
-  progress.removeAttribute('value');
+  progress.hidden = !active || !remaining;
+  if (whole) progress.value = (done + failed) / Math.max(done + failed + left, 1);
+  else progress.removeAttribute('value');
+  $('whole').hidden = !left || (remaining && !whole);
+  $('whole').textContent = whole ? '途中でやめる' : 'ページ全体を翻訳';
   showIf($('usage'), active && `辞書から${status.known}文，新しく翻訳${status.added}文`);
 
   if (!active) show('翻訳は端末内で行い，ページの内容を外部に送信しません．');
-  else if (status.failed) show(`${status.failed}か所を翻訳できませんでした（${status.error}）`, true);
-  else if (status.remaining) show('翻訳しています…');
-  else if (!status.done) show('翻訳できる英文が見つかりませんでした．');
-  else show('表示中の部分を翻訳しました．続きはスクロールすると翻訳します．訳は，右クリックのメニューから直せます．');
+  else if (whole) show('ページ全体を翻訳しています．この画面を閉じても続きます．');
+  else if (failed) show(`${failed}か所を翻訳できませんでした（${status.error}）`, true);
+  else if (remaining) show('翻訳しています…');
+  else if (!done && !left) show('翻訳できる英文が見つかりませんでした．');
+  else if (left) show('表示中の部分を翻訳しました．続きはスクロールすると翻訳します．訳は，右クリックのメニューから直せます．');
+  else show('ページ全体を翻訳しました．訳は，右クリックのメニューから直せます．');
 }
 
 async function translatePage() {
@@ -68,6 +76,8 @@ button.addEventListener('click', async () => {
     show(error.message, true);
   }
 });
+
+$('whole').addEventListener('click', async () => render(await ask(whole ? 'pause' : 'whole').catch(() => null)));
 
 // ---- 自動翻訳 ----
 
