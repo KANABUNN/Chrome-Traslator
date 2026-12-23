@@ -17,6 +17,7 @@
   let active = false;
   let located = true; // 集めた段落のうち，どれが画面に近いかを判定し終えたか
   let busy = false;
+  let whole = false; // 画面から遠い段落も，続けて訳しているか
   let known = 0; // 辞書にあった文の数
   let added = 0; // 新しく訳した文の数
   let error = null;
@@ -112,14 +113,15 @@
     if (run.some((node) => owners.has(node))) return; // 集め済み
     if (resets.get(container) >= MAX_RESETS) return;
 
+    let host = elementOf(container); // 段落が画面に近いか，隠れているかを，この要素で調べる
+    while (getComputedStyle(host).display === 'contents') host = elementOf(host.parentNode);
+
     // result は表示している訳．まだ訳していなければ undefined，訳せなければ null
-    const unit = { container, run, elements: [], parts: new Map(), undo: [], result: undefined, released: false, appliedAt: -Infinity };
+    const unit = { container, host, run, elements: [], parts: new Map(), undo: [], result: undefined, released: false, appliedAt: -Infinity };
     unit.nodes = describe(run, unit);
     if (!units.has(container)) units.set(container, new Set());
     units.get(container).add(unit);
 
-    let host = elementOf(container);
-    while (getComputedStyle(host).display === 'contents') host = host.parentElement;
     if (!waiting.has(host)) waiting.set(host, []);
     waiting.get(host).push(unit);
     nearby.observe(host);
@@ -160,27 +162,40 @@
       const onScreen = ({ boundingClientRect: { top, bottom } }) => bottom > 0 && top < innerHeight;
       const near = entries.filter((entry) => entry.isIntersecting);
       const hosts = [...near.filter(onScreen), ...near.filter((entry) => !onScreen(entry))].map((entry) => entry.target);
-      queue.unshift(...hosts.flatMap((host) => waiting.get(host) ?? []));
-      for (const host of hosts) {
-        waiting.delete(host);
-        nearby.unobserve(host);
-      }
+      queue.unshift(...hosts.flatMap(take));
       translateQueue();
     },
     { scrollMargin: '100%' }, // 上下左右に1画面ぶん先まで
   );
 
+  /** 要素の中にある，画面に近づくのを待っている段落を取り出す． */
+  function take(host) {
+    const group = waiting.get(host) ?? [];
+    waiting.delete(host);
+    nearby.unobserve(host);
+    return group;
+  }
+
+  /** ページ全体を訳している間は，翻訳待ちの段落が足りなければ，画面から遠い段落を加える． */
+  function fillQueue() {
+    if (!whole) return;
+    for (const host of waiting.keys()) {
+      if (queue.length >= BATCH) return;
+      if (host.checkVisibility()) queue.push(...take(host)); // 隠れている段落は，表示されたときに訳す
+    }
+  }
+
   async function translateQueue() {
     if (busy) return;
     busy = true;
-    while (queue.length) {
+    for (fillQueue(); queue.length; fillQueue()) {
       const batch = queue.splice(0, BATCH).filter((unit) => !unit.released);
       if (!batch.length) continue;
       const reply = await translate(batch);
       known += reply.known ?? 0;
       added += reply.added ?? 0;
     }
-    busy = false;
+    busy = whole = false;
   }
 
   /** 段落をまとめて訳し，表示している訳と違うものを差し替える．type を 'refresh' にすると，辞書にある訳だけを使う． */
@@ -437,7 +452,7 @@
   }
 
   function restore() {
-    active = false;
+    active = whole = false;
     observer.disconnect();
     nearby.disconnect();
     clearTimeout(timer);
@@ -462,11 +477,18 @@
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
     if (message.type === 'start') start();
     if (message.type === 'restore') restore();
-    const results = allUnits().map((unit) => unit.result);
+    if (message.type === 'whole') {
+      whole = true;
+      translateQueue();
+    }
+    if (message.type === 'pause') whole = false;
+    const all = allUnits().filter(({ host }) => host.isConnected); // ページ内で画面が切り替わると，前の画面の段落も残っている
     reply({
       active,
-      done: results.filter(Boolean).length,
-      failed: results.filter((result) => result === null).length,
+      whole,
+      done: all.filter(({ result }) => result).length,
+      failed: all.filter(({ result }) => result === null).length,
+      left: all.filter(({ result, host }) => result === undefined && host.checkVisibility()).length, // 隠れている段落は除く
       known,
       added,
       error,
