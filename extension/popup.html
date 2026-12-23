@@ -4,6 +4,7 @@
   <title>英日ページ翻訳</title>
   <style>
     :root { color-scheme: light dark; }
+    [hidden] { display: none !important; }
     body { width: 260px; margin: 0; padding: 16px; font: 13px/1.6 system-ui, sans-serif; }
     button {
       width: 100%; padding: 9px; border: 0; border-radius: 6px;
@@ -12,6 +13,7 @@
     button:hover { background: #164f96; }
     button:focus-visible { outline: 2px solid #1a5fb4; outline-offset: 2px; }
     button:disabled { opacity: 0.5; cursor: default; }
+    #allow { margin-bottom: 8px; padding: 5px; border: 1px solid; background: none; color: inherit; font-weight: 400; }
     p { margin: 12px 0 0; }
     progress { width: 100%; margin-top: 12px; accent-color: #1a5fb4; }
     section { margin-top: 14px; padding-top: 12px; border-top: 1px solid light-dark(#ddd, #444); }
@@ -24,9 +26,11 @@
   <button id="toggle" disabled>このページを翻訳</button>
   <progress id="progress" hidden></progress>
   <p id="message" role="status"></p>
-  <section id="dictionary" hidden>
+  <section id="site" hidden>
     <p id="usage" hidden></p>
     <p id="notice" class="error" hidden></p>
+    <button id="allow" hidden>許可を出し直す</button>
+    <label id="automatic" hidden><input id="auto" type="checkbox">このサイトを自動で翻訳する</label>
     <label><input id="record" type="checkbox" checked>このサイトの訳を辞書に記録する</label>
     <a id="edit" target="_blank">辞書を編集・保存先を変更</a>
   </section>

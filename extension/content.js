@@ -2,8 +2,7 @@
 // 要素は作り直さず，もとからある要素とテキストノードをそのまま使うので，リンクやボタンの動作は変わらない．
 
 (() => {
-  if (globalThis.pageTranslatorLoaded) return;
-  globalThis.pageTranslatorLoaded = true;
+  if (globalThis.pageTranslator) return;
 
   const BATCH = 6; // 一度に翻訳へ出す段落の数
   const SETTLE_MS = 150; // ページの変化が落ち着くのを待つ時間
@@ -15,7 +14,6 @@
     img, picture, video, audio, iframe, object, embed, [role="textbox"], [contenteditable]:not([contenteditable="false"])`;
   const LINK = 'a[href], button, summary, label, [role="button"], [role="link"], [onclick], [tabindex]';
 
-  let site = null; // どのサイトの辞書を使うか
   let active = false;
   let located = true; // 集めた段落のうち，どれが画面に近いかを判定し終えたか
   let busy = false;
@@ -61,7 +59,7 @@
 
   function isOpaque(el) {
     if (el.matches(OPAQUE)) return true;
-    if (el.lang && !/^en\b/i.test(el.lang) && el !== document.body && !labelled.has(el)) return true; // 英語以外の部分
+    if (el.lang && !/^en(?![a-z])/i.test(el.lang) && el !== document.body && !labelled.has(el)) return true; // 英語以外の部分
     // アイコン用のフォントは "home" などの文字を絵として表示しているので，訳すと絵が壊れる
     return /icon|symbol|glyph/i.test(getComputedStyle(el).fontFamily.split(',')[0]);
   }
@@ -179,7 +177,7 @@
       const batch = queue.splice(0, BATCH).filter((unit) => !unit.released);
       if (!batch.length) continue;
       const reply = await chrome.runtime
-        .sendMessage({ to: 'background', type: 'translate', site, units: batch.map((unit) => unit.nodes) })
+        .sendMessage({ to: 'background', type: 'translate', units: batch.map((unit) => unit.nodes) })
         .catch((e) => ({ error: e.message }));
       if (reply.error) error = reply.error;
       known += reply.known ?? 0;
@@ -357,7 +355,7 @@
     }
   }
 
-  // ---- ポップアップからの操作 ----
+  // ---- 翻訳の開始と終了 ----
 
   function start() {
     if (active) return;
@@ -383,11 +381,10 @@
     resets = new WeakMap();
   }
 
+  globalThis.pageTranslator = { start }; // auto.js から使う
+
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
-    if (message.type === 'start') {
-      site = message.site;
-      start();
-    }
+    if (message.type === 'start') start();
     if (message.type === 'restore') restore();
     reply({ active, done, failed, known, added, error, remaining: queue.length + (busy || !located ? 1 : 0) });
   });

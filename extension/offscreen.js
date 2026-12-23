@@ -4,7 +4,7 @@
 import { Dictionary, shapeOf } from './dictionary.js';
 import { findFault } from './marks.js';
 import { appendEntries, getPlace, loadBook } from './storage.js';
-import { MAKER, rest, translateAll } from './translator.js';
+import { MAKER, prepare, rest, translateAll } from './translator.js';
 import { translateUnit } from './unit.js';
 
 // ---- 辞書 ----
@@ -18,23 +18,22 @@ function openBook(site) {
 }
 
 async function readBook(site) {
-  const book = { dictionary: new Dictionary([]), record: true, unsaved: [], timer: null, error: null };
+  const book = { dictionary: new Dictionary([]), record: true, unsaved: [], timer: null };
   try {
     const { entries, record } = await loadBook(site);
     book.dictionary = new Dictionary(entries);
     book.record = record;
-  } catch (e) {
-    book.error = e.message; // 辞書を読めなくても，翻訳は続ける
+  } catch {
+    // 辞書を読めなくても，翻訳は続ける．理由は，ポップアップで示す
   }
   return book;
 }
 
-/** 辞書を読み直す．翻訳を始めるたびに呼び，編集された内容を反映する． */
+/** 辞書を読み直し，編集された内容を反映する． */
 async function reopenBook(site) {
   if (books.has(site)) await save(site, await books.get(site));
   books.delete(site);
-  const { error } = await openBook(site);
-  return { error };
+  await openBook(site);
 }
 
 async function save(site, book) {
@@ -44,6 +43,12 @@ async function save(site, book) {
 }
 
 // ---- 翻訳 ----
+
+/** 翻訳を始める準備をする．モデルが未取得でクリックが必要なときなどは，失敗する． */
+async function open(site) {
+  await Promise.all([prepare(), reopenBook(site)]);
+  return {};
+}
 
 /** 段落の配列を訳す．訳せなかった段落は null にする（ページ側では原文のまま残る）． */
 async function translate(site, units) {
@@ -107,6 +112,6 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
   clearTimeout(idleTimer);
   idleTimer = setTimeout(goIdle, IDLE_MS);
   const { type, site, units } = message;
-  (type === 'open' ? reopenBook(site) : translate(site, units)).then(reply, (e) => reply({ error: e.message }));
+  (type === 'open' ? open(site) : translate(site, units)).then(reply, (e) => reply({ error: e.message }));
   return true; // 非同期で返事をする
 });
