@@ -18,13 +18,13 @@ const isJapanese = (text) => count(text, /[\u3040-\u30ff\u3400-\u9fff]/g) > coun
 const isIdentifier = (text) => /^\S+$/.test(text) && /\w[._/\\@:#]\w|[a-z][A-Z]|^[.@#]\w/.test(text);
 
 /**
- * 段落を訳す．lookup は，目印付きの英文（1文，marks.js を参照）を受け取り，その和訳を返す関数．
+ * 段落を訳す．lookup は，目印付きの英文（1文，marks.js を参照）と，目印が番号順に指す要素を受け取り，和訳を返す関数．
  * lookup が undefined を返す文があれば，残りの文もすべて lookup に渡したうえで，null を返す．
  */
 export function translateUnit(nodes, lookup) {
   let complete = true;
-  const find = (source) => {
-    const target = lookup(source);
+  const find = (source, elements) => {
+    const target = lookup(source, elements);
     if (target === undefined) complete = false;
     return target;
   };
@@ -103,7 +103,8 @@ function translateSentence(nodes, find) {
     body = core.map((node) => (node === words[0] ? { ...node, nodes: inner } : node.replace(/^\.$/, '。')));
   } else {
     const elements = [];
-    const target = find(encode(core, (element) => elements.push(element)));
+    const source = encode(core, (element) => elements.push(element));
+    const target = find(source, elements);
     if (target !== undefined) body = restore(decode(target), elements);
   }
   // 英文と違い，和文の文と文の間に空白は要らない

@@ -1,7 +1,7 @@
 // 閲覧中のページやポップアップからの依頼を，翻訳を実行するページ（offscreen.html）に取り次ぐ．
-// 自動翻訳とショートカットキーの処理も，ここで行う．
+// 自動翻訳，右クリックのメニュー，ショートカットキーの処理も，ここで行う．
 
-import { isAuto, siteOf } from './site.js';
+import { isAuto, patternOf, siteOf } from './site.js';
 
 let creating = null;
 
@@ -23,11 +23,12 @@ async function relay(message) {
   return (await chrome.runtime.sendMessage({ ...message, to: 'offscreen' })) ?? { error: '翻訳処理から応答がありません' };
 }
 
-/** 依頼に答える．ページ（url）からの依頼では，そのサイトの辞書を使う．ポップアップは site を指定する． */
+/** 依頼に答える．url は依頼元で，ページからの依頼では，必ずそのサイトの辞書を使う．ポップアップは site を指定する． */
 async function answer({ auto, ...message }, url) {
   // ポップアップを開いたタブには一時的なアクセス許可が出て，オフのサイトでも auto.js が動くので，ここで確かめる
   if (auto && !(await isAuto(url))) return { error: '自動翻訳がオフのサイトです' };
-  return relay({ site: siteOf(url), ...message });
+  if (message.type === 'menu') return addMenu(url);
+  return relay(url.startsWith(location.origin) ? message : { ...message, site: siteOf(url) });
 }
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
@@ -55,6 +56,20 @@ chrome.permissions.onAdded.addListener(async ({ origins }) => {
   if (error) await chrome.action.openPopup(); // 翻訳モデルが未取得なら，ポップアップのボタンを押してもらう
   else await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: AUTO_FILES });
 });
+
+// ---- 右クリックのメニュー ----
+
+/** 翻訳したサイトのページで，右クリックのメニューに「この訳を直す」を出す． */
+function addMenu(url) {
+  const pattern = patternOf(url);
+  const item = { id: pattern, title: 'この訳を直す', contexts: ['page', 'selection', 'link'], documentUrlPatterns: [pattern] };
+  chrome.contextMenus.create(item, () => chrome.runtime.lastError); // 登録済みなら，何も変わらない
+  return {};
+}
+
+chrome.contextMenus.onClicked.addListener(({ frameId }, tab) =>
+  chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [frameId] }, files: ['corrector.js'] }),
+);
 
 // ---- ショートカットキー ----
 

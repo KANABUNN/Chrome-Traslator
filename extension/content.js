@@ -17,8 +17,6 @@
   let active = false;
   let located = true; // 集めた段落のうち，どれが画面に近いかを判定し終えたか
   let busy = false;
-  let done = 0;
-  let failed = 0;
   let known = 0; // 辞書にあった文の数
   let added = 0; // 新しく訳した文の数
   let error = null;
@@ -34,6 +32,7 @@
   const elementOf = (box) => (box instanceof ShadowRoot ? box.host : box);
   const isUrl = (text) => /^\s*(?:https?:\/\/|www\.)\S+\s*$/.test(text);
   const hasEnglish = (text) => /[A-Za-z]{2}/.test(text);
+  const allUnits = () => [...units.values()].flatMap((group) => [...group]);
 
   // ---- 段落を集める ----
 
@@ -113,7 +112,8 @@
     if (run.some((node) => owners.has(node))) return; // 集め済み
     if (resets.get(container) >= MAX_RESETS) return;
 
-    const unit = { container, run, elements: [], parts: new Map(), undo: [], released: false, appliedAt: -Infinity };
+    // result は表示している訳．まだ訳していなければ undefined，訳せなければ null
+    const unit = { container, run, elements: [], parts: new Map(), undo: [], result: undefined, released: false, appliedAt: -Infinity };
     unit.nodes = describe(run, unit);
     if (!units.has(container)) units.set(container, new Set());
     units.get(container).add(unit);
@@ -176,35 +176,45 @@
     while (queue.length) {
       const batch = queue.splice(0, BATCH).filter((unit) => !unit.released);
       if (!batch.length) continue;
-      const reply = await chrome.runtime
-        .sendMessage({ to: 'background', type: 'translate', units: batch.map((unit) => unit.nodes) })
-        .catch((e) => ({ error: e.message }));
-      if (reply.error) error = reply.error;
+      const reply = await translate(batch);
       known += reply.known ?? 0;
       added += reply.added ?? 0;
-      onMutations(observer.takeRecords()); // 待っている間にページ側で起きた変化を先に処理する
-      batch.forEach((unit, i) => {
-        if (unit.released) return;
-        if (reply.results?.[i] && apply(unit, reply.results[i])) done++;
-        else failed++;
-      });
-      observer.takeRecords(); // 自分が書き換えた分の通知は捨てる
     }
     busy = false;
   }
 
+  /** 段落をまとめて訳し，表示している訳と違うものを差し替える．type を 'refresh' にすると，辞書にある訳だけを使う． */
+  async function translate(batch, type = 'translate') {
+    const reply = await chrome.runtime
+      .sendMessage({ to: 'background', type, units: batch.map((unit) => unit.nodes) })
+      .catch((e) => ({ error: e.message }));
+    if (reply.error) error = reply.error;
+    onMutations(observer.takeRecords()); // 待っている間にページ側で起きた変化を先に処理する
+    batch.forEach((unit, i) => {
+      const result = reply.results?.[i] ?? null;
+      if (unit.released) return;
+      if (!result) unit.result ??= null;
+      else if (JSON.stringify(result) !== JSON.stringify(unit.result)) apply(unit, result);
+    });
+    observer.takeRecords(); // 自分が書き換えた分の通知は捨てる
+    return reply;
+  }
+
   // ---- 差し替えと復元 ----
 
-  /** 段落を訳文に差し替える．途中で失敗したら原文に戻し，false を返す． */
+  /** 段落を訳文に差し替える．途中で失敗したら原文に戻す． */
   function apply(unit, result) {
     const { container, run, undo } = unit;
+    revert(unit);
     try {
       write(container, run, result, unit);
     } catch (e) {
       error = e.message;
-      release(container);
-      return false;
+      revert(unit);
+      unit.result = null;
+      return;
     }
+    unit.result = result;
     unit.appliedAt = performance.now();
     if (isElement(container) && !container.lang) {
       container.lang = 'ja';
@@ -214,7 +224,11 @@
         labelled.delete(container);
       });
     }
-    return true;
+  }
+
+  /** 段落の表示を原文に戻す． */
+  function revert(unit) {
+    while (unit.undo.length) unit.undo.pop()();
   }
 
   function setText(node, value, unit) {
@@ -253,6 +267,7 @@
     const closeGap = () => {
       if (!slot && texts[gap]) {
         const extra = document.createTextNode(texts[gap]);
+        owners.set(extra, unit);
         if (shown[gap]) shown[gap].before(extra);
         else (shown.at(-1) ?? run.at(-1)).after(extra);
         unit.undo.push(() => extra.remove());
@@ -300,7 +315,7 @@
     };
     for (const unit of [...units.get(container)].reverse()) {
       unit.released = true;
-      while (unit.undo.length) unit.undo.pop()();
+      revert(unit);
       unit.run.forEach((node) => forget(node, unit));
     }
     units.delete(container);
@@ -355,13 +370,67 @@
     }
   }
 
+  // ---- 手直し ----
+
+  let pointed = null; // 最後に右クリックした場所．{ x, y, unit, before } で，before は段落の先頭からそこまでの文字
+
+  addEventListener('contextmenu', ({ clientX, clientY }) => (pointed = pointAt(clientX, clientY)), true);
+
+  /** 画面上の位置にある段落を探す． */
+  function pointAt(x, y) {
+    const shadowRoots = [];
+    let el = document.elementFromPoint(x, y);
+    while (el instanceof HTMLElement) {
+      const shadow = chrome.dom.openOrClosedShadowRoot(el);
+      if (!shadow || shadowRoots.includes(shadow)) break;
+      shadowRoots.push(shadow);
+      el = shadow.elementFromPoint(x, y);
+    }
+    const { offsetNode, offset } = document.caretPositionFromPoint(x, y, { shadowRoots }) ?? {};
+    let node = offsetNode;
+    while (node && !owners.has(node)) node = node.parentNode; // 文中のコードなど，訳さない要素の中を指していることもある
+    const near = owners.get(node);
+    // カード全体を覆うリンクなどがあると，見えている文字とは別のところを指すので，文字の位置から探し直す
+    const unit = near && covers(near, x, y) ? near : (allUnits().findLast((other) => covers(other, x, y)) ?? near);
+    if (!unit || unit !== near) return { x, y, unit, before: '' };
+    const range = document.createRange();
+    range.setStartBefore(nodesOf(unit)[0]);
+    range.setEnd(offsetNode, offset);
+    return { x, y, unit, before: range.toString() };
+  }
+
+  const nodesOf = (unit) => [...unit.container.childNodes].filter((node) => owners.get(node) === unit);
+
+  /** 画面上の位置に，段落の文字が見えているか． */
+  function covers(unit, x, y) {
+    if (!elementOf(unit.container).checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const range = document.createRange();
+    return nodesOf(unit).some((node) => {
+      range.selectNode(node);
+      return [...range.getClientRects()].some((box) => box.left <= x && x <= box.right && box.top <= y && y <= box.bottom);
+    });
+  }
+
+  /**
+   * 段落の中の文を直した訳（{ en, ja } の配列）を辞書に加え，ページに反映する．
+   * 目印の合わない訳があれば，何も変えずに，それぞれの理由を返す．
+   */
+  async function correct(unit, fixes) {
+    const { faults, error } = await chrome.runtime.sendMessage({ to: 'background', type: 'correct', fixes });
+    if (error) throw new Error(error);
+    if (faults) return faults;
+    await translate([unit]);
+    translate(allUnits().filter(({ result }) => result !== undefined), 'refresh'); // 同じ文が，ほかの段落にもあるかもしれない
+  }
+
   // ---- 翻訳の開始と終了 ----
 
   function start() {
     if (active) return;
     active = true;
-    done = failed = known = added = 0;
+    known = added = 0;
     error = null;
+    chrome.runtime.sendMessage({ to: 'background', type: 'menu' });
     observer.observe(document.documentElement, OBSERVED); // bodyごと差し替えるサイトがあるので，その外側を見る
     collect(document.body);
     located = !waiting.size;
@@ -381,11 +450,27 @@
     resets = new WeakMap();
   }
 
-  globalThis.pageTranslator = { start }; // auto.js から使う
+  // auto.js と corrector.js から使う
+  globalThis.pageTranslator = {
+    start,
+    correct,
+    get pointed() {
+      return pointed;
+    },
+  };
 
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
     if (message.type === 'start') start();
     if (message.type === 'restore') restore();
-    reply({ active, done, failed, known, added, error, remaining: queue.length + (busy || !located ? 1 : 0) });
+    const results = allUnits().map((unit) => unit.result);
+    reply({
+      active,
+      done: results.filter(Boolean).length,
+      failed: results.filter((result) => result === null).length,
+      known,
+      added,
+      error,
+      remaining: queue.length + (busy || !located ? 1 : 0),
+    });
   });
 })();

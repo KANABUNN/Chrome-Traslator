@@ -51,7 +51,7 @@ async function open(site) {
 }
 
 /** 段落の配列を訳す．訳せなかった段落は null にする（ページ側では原文のまま残る）． */
-async function translate(site, units) {
+async function translate(site, { units }) {
   const book = await openBook(site);
   const find = (source) => book.dictionary.find(source, MAKER);
 
@@ -79,6 +79,12 @@ async function translate(site, units) {
   };
 }
 
+/** 段落の配列を，辞書にある訳だけで訳す． */
+async function refresh(site, { units }) {
+  const { dictionary } = await openBook(site);
+  return { results: units.map((unit) => translateUnit(unit, (source) => dictionary.find(source, MAKER))) };
+}
+
 /** 文を翻訳エンジンで訳し，辞書に加える．訳せない文があれば，その理由を返す． */
 async function learn(site, book, sources) {
   if (!sources.length) return null;
@@ -94,6 +100,32 @@ async function learn(site, book, sources) {
   return error;
 }
 
+// ---- ページ上での手直し ----
+
+/** 段落の中の文ごとに，英文（en），いまの和訳（ja，なければ undefined），目印が番号順に指す要素の id を返す． */
+async function inspect(site, { unit }) {
+  await translate(site, { units: [unit] }); // 記録しない設定などで，訳がもう残っていなければ，訳し直す
+  const { dictionary } = await openBook(site);
+  const sentences = [];
+  translateUnit(unit, (en, elements) => {
+    const ja = dictionary.find(en, MAKER);
+    sentences.push({ en, ja, ids: elements.map(({ id }) => id) });
+    return ja;
+  });
+  return { sentences };
+}
+
+/** 人が直した訳（fixes）を辞書に加える．目印の合わない訳があれば，どれも加えずに，それぞれの理由を返す． */
+async function correct(site, { fixes }) {
+  const faults = fixes.map(({ en, ja }) => findFault(en, ja));
+  if (faults.some(Boolean)) return { faults };
+  const entries = fixes.map(({ en, ja }) => ({ en, ja, by: 'user' }));
+  await appendEntries(site, entries, true);
+  const { dictionary } = await openBook(site);
+  for (const entry of entries) dictionary.add(entry);
+  return {};
+}
+
 // ---- 使っていないときの後始末 ----
 
 const IDLE_MS = 5 * 60 * 1000;
@@ -107,11 +139,14 @@ async function goIdle() {
   books.clear();
 }
 
+// ---- 依頼の受け付け ----
+
+const actions = { open, translate, refresh, inspect, correct };
+
 chrome.runtime.onMessage.addListener((message, _sender, reply) => {
   if (message.to !== 'offscreen') return;
   clearTimeout(idleTimer);
   idleTimer = setTimeout(goIdle, IDLE_MS);
-  const { type, site, units } = message;
-  (type === 'open' ? open(site) : translate(site, units)).then(reply, (e) => reply({ error: e.message }));
+  actions[message.type](message.site, message).then(reply, (e) => reply({ error: e.message }));
   return true; // 非同期で返事をする
 });
