@@ -13,9 +13,9 @@ let translator = null;
 
 /**
  * 翻訳できる状態にする．未取得なら翻訳モデルをダウンロードする．
- * ダウンロードにはユーザーのクリックが必要なので，ポップアップのボタンから呼ぶ．
+ * ダウンロードにはユーザーのクリックが必要で，クリックなしに呼ぶと失敗する．
  */
-export async function prepare(onProgress) {
+export async function prepare(onProgress = () => {}) {
   if (!globalThis.Translator) {
     throw new Error('内蔵の翻訳機能がありません（デスクトップ版Chrome 138以降が必要です）');
   }

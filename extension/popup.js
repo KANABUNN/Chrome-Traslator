@@ -1,4 +1,5 @@
-import { changeBook, getPlace, loadBook, requestAccess, siteOf } from './storage.js';
+import { isAuto, setAuto, siteOf } from './site.js';
+import { changeBook, getPlace, loadBook, requestAccess } from './storage.js';
 import { prepare } from './translator.js';
 
 const $ = (id) => document.getElementById(id);
@@ -8,7 +9,7 @@ const message = $('message');
 
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const site = tab.url ? siteOf(tab.url) : null; // Chromeの設定画面などでは，URLを取得できない
-const ask = (type) => chrome.tabs.sendMessage(tab.id, { type, site });
+const ask = (type) => chrome.tabs.sendMessage(tab.id, { type });
 
 let active = false;
 
@@ -68,6 +69,14 @@ button.addEventListener('click', async () => {
   }
 });
 
+// ---- 自動翻訳 ----
+
+// 許可を求める画面が出ると，このポップアップは閉じる．オンになったあとの処理は background.js で行う
+$('auto').addEventListener('change', async () => {
+  await setAuto(tab.url, $('auto').checked).catch(() => {});
+  $('auto').checked = await isAuto(tab.url);
+});
+
 // ---- 辞書 ----
 
 /** 翻訳に使う辞書を読み直す． */
@@ -77,7 +86,7 @@ const openDictionary = () => chrome.runtime.sendMessage({ to: 'background', type
 async function showDictionary(inUse) {
   const { folder, usable } = await getPlace();
   let record = true;
-  let problem = usable ? null : `フォルダ「${folder}」を使えないため，辞書をブラウザーの中に一時保存しています．次に翻訳を始めるときに，フォルダへ移します．`;
+  let problem = usable ? null : `フォルダ「${folder}」を使えないため，新しい訳をブラウザーの中に一時保存しています．`;
   try {
     ({ record } = await loadBook(site));
   } catch (error) {
@@ -85,7 +94,14 @@ async function showDictionary(inUse) {
   }
   $('record').checked = record;
   showIf($('notice'), inUse && problem);
+  $('allow').hidden = usable || !inUse;
 }
+
+$('allow').addEventListener('click', async () => {
+  await requestAccess().catch(() => {});
+  await openDictionary(); // 一時保存した分は，ここでフォルダに移る
+  await showDictionary(true);
+});
 
 $('record').addEventListener('change', async () => {
   const record = $('record').checked;
@@ -100,10 +116,15 @@ $('record').addEventListener('change', async () => {
 const refresh = () => ask('status').catch(() => null);
 render(await refresh());
 setInterval(async () => {
-  if (active) render(await refresh());
+  const status = await refresh();
+  if (!button.disabled && (active || status?.active)) render(status); // 自動翻訳は，開いている間に始まることもある
 }, 300);
+if (/^https?:/.test(tab.url)) {
+  $('automatic').hidden = false;
+  $('auto').checked = await isAuto(tab.url);
+}
 if (site) {
-  $('dictionary').hidden = false;
+  $('site').hidden = false;
   $('edit').href = `editor.html#${encodeURIComponent(site)}`;
   await showDictionary(active);
 }

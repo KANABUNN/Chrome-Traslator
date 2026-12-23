@@ -3,12 +3,10 @@
 //   entries  項目の配列（dictionary.js を参照）
 //
 // 保存先は，ブラウザーの中か，ユーザーが選んだフォルダ．
+// フォルダを使う許可はChromeを閉じるなどすると切れるので，ブラウザーの中に写しを持ち，切れている間はそれを読む．
 // 保存先を増やすときは，read，write，remove，list を持つオブジェクトを加え，currentStore で選ぶ．
 
 import { merge, RANK } from './dictionary.js';
-
-/** URLから，辞書を分ける単位になるサイト名を求める． */
-export const siteOf = (url) => new URL(url).host.replace(/^www\./, '') || 'file';
 
 // ---- 保存先 ----
 
@@ -20,25 +18,38 @@ const inBrowser = {
   list: () => query('sites', 'readonly', (sites) => sites.getAllKeys()),
 };
 
+/** フォルダの辞書の写し．フォルダと一緒に settings に置き，保存先を変えたときにまとめて消す． */
+const copies = {
+  read: (site) => query('settings', 'readonly', (settings) => settings.get(['copy', site])),
+  write: (site, book) => query('settings', 'readwrite', (settings) => settings.put(book, ['copy', site])),
+  remove: (site) => query('settings', 'readwrite', (settings) => settings.delete(['copy', site])),
+};
+
 /** ユーザーが選んだフォルダ．1つのサイトを1つのJSONファイルにする． */
 const inFolder = (folder) => ({
   async read(site) {
     const name = fileName(site);
     const file = await folder.getFileHandle(name).catch(ignoreMissing);
-    if (!file) return undefined;
+    let book;
     try {
-      return parseBook(await (await file.getFile()).text());
+      book = file && parseBook(await (await file.getFile()).text());
     } catch (error) {
       throw new Error(`${name} を読めません（${error.message}）`);
     }
+    await (book ? copies.write(site, book) : copies.remove(site));
+    return book;
   },
   async write(site, book) {
     const file = await folder.getFileHandle(fileName(site), { create: true });
     const stream = await file.createWritable(); // 書き終わるまで，もとのファイルは変わらない
     await stream.write(formatBook(site, book));
     await stream.close();
+    await copies.write(site, book);
   },
-  remove: (site) => folder.removeEntry(fileName(site)).catch(ignoreMissing),
+  async remove(site) {
+    await folder.removeEntry(fileName(site)).catch(ignoreMissing);
+    await copies.remove(site);
+  },
   async list() {
     const names = await Array.fromAsync(folder.keys());
     return names.filter((name) => name.endsWith(SUFFIX)).map((name) => decodeURIComponent(name.slice(0, -SUFFIX.length)));
@@ -103,7 +114,10 @@ export async function requestAccess() {
 export function useFolder(folder) {
   return exclusively(async () => {
     await copyToBrowser();
-    await query('settings', 'readwrite', (settings) => settings.put(folder, 'folder'));
+    await query('settings', 'readwrite', (settings) => {
+      settings.clear();
+      return settings.put(folder, 'folder');
+    });
     for (const site of await inBrowser.list()) await readBook(inFolder(folder), site).catch(() => {}); // 読み出すとフォルダに移る
   });
 }
@@ -112,7 +126,7 @@ export function useFolder(folder) {
 export function useBrowser() {
   return exclusively(async () => {
     await copyToBrowser();
-    await query('settings', 'readwrite', (settings) => settings.delete('folder'));
+    await query('settings', 'readwrite', (settings) => settings.clear());
   });
 }
 
@@ -137,7 +151,14 @@ export function listSites() {
 }
 
 /** サイトの辞書を読む．まだなければ，空の辞書を返す． */
-export const loadBook = (site) => exclusively(async () => readBook(await currentStore(), site));
+export function loadBook(site) {
+  return exclusively(async () => {
+    const store = await currentStore();
+    const book = await readBook(store, site);
+    const copy = store === inBrowser && (await copies.read(site)); // 写しがあるのは，フォルダを選んでいるときだけ
+    return copy ? combine(copy, book) : book;
+  });
+}
 
 /** サイトの辞書を変更する．edit は，最新の辞書を受け取って書き換える関数． */
 export function changeBook(site, edit) {
@@ -170,14 +191,19 @@ async function changeIn(store, site, edit) {
 async function readBook(store, site) {
   const book = (await store.read(site)) ?? { record: true, entries: [] };
   const waiting = store === inBrowser ? null : await inBrowser.read(site);
-  if (waiting) {
-    // フォルダを使えない間に，ブラウザーの中に一時保存した分を移す．書き込めなければ，次の機会に移す
-    book.record &&= waiting.record;
-    book.entries = merge(book.entries, waiting.entries);
-    await store.write(site, book).then(() => inBrowser.remove(site), () => {});
-  }
-  return book;
+  if (!waiting) return book;
+  // フォルダを使えない間に，ブラウザーの中に一時保存した分を移す．書き込めなければ，次の機会に移す
+  const combined = combine(book, waiting);
+  await store.write(site, combined).then(() => inBrowser.remove(site), () => {});
+  return combined;
 }
+
+/** フォルダの辞書に，ブラウザーの中に一時保存した分を加える． */
+const combine = (book, waiting) => ({
+  ...book,
+  record: book.record && waiting.record,
+  entries: merge(book.entries, waiting.entries),
+});
 
 /** 翻訳中の記録と編集画面での変更が重なって消えないよう，1つずつ実行する． */
 const exclusively = (action) => navigator.locks.request('dictionary', action);
