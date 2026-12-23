@@ -1,7 +1,11 @@
-// 翻訳エンジン（Chrome内蔵のTranslator API）．
-// 別の翻訳APIやLLMに替えるときは，このファイルの prepare と translateText を差し替える．
+// 翻訳エンジン（Chrome内蔵のTranslator API）．辞書にない文だけがここに来る．
+// 別の翻訳APIやLLMに替えるときは，このファイルの MAKER，prepare，translateAll，rest を差し替える．
 
 import { GLOSSARY } from './glossary.js';
+import { translateMarked } from './locate.js';
+
+/** 訳を作った者として辞書に残す印．機械翻訳は machine，LLMは ai とする（dictionary.js を参照）． */
+export const MAKER = 'machine';
 
 const LANGUAGES = { sourceLanguage: 'en', targetLanguage: 'ja' };
 
@@ -25,12 +29,47 @@ export async function prepare(onProgress) {
   ready.destroy();
 }
 
-/** 英文を受け取り，和訳を返す． */
-export async function translateText(text) {
+/**
+ * 文をまとめて訳す．文は目印付き（marks.js を参照）で，訳にも同じ目印を入れ，同じ順に返す．
+ * 訳せなかった文は null にし，その理由を error に入れる．
+ */
+export async function translateAll(sources) {
+  const targets = [];
+  let error = null;
+  for (const source of sources) {
+    try {
+      targets.push(await translateMarked(source, translateCached));
+    } catch (e) {
+      targets.push(null);
+      error = e.message;
+    }
+  }
+  return { targets, error };
+}
+
+/** しばらく使わないときに，翻訳モデルのメモリ（約100MB）を解放する． */
+export function rest() {
+  translator?.then((ready) => ready.destroy());
+  translator = null;
+}
+
+// リンクの位置を探すときなどに，同じ文字列を何度も訳すので，訳を覚えておく
+const CACHE_SIZE = 5000;
+const cache = new Map();
+
+async function translateCached(text) {
+  if (!cache.has(text)) {
+    const translated = await translateText(text);
+    if (cache.size >= CACHE_SIZE) cache.delete(cache.keys().next().value);
+    cache.set(text, translated);
+  }
+  return cache.get(text);
+}
+
+async function translateText(text) {
   const [, label, colon] = text.match(/^(.*?)(:?)$/s);
   const term = GLOSSARY.get(label.toLowerCase());
   if (term) return term + colon;
-  if (isIdentifier(text)) return text;
 
   translator ??= Translator.create(LANGUAGES);
   try {
@@ -40,9 +79,6 @@ export async function translateText(text) {
     throw error;
   }
 }
-
-/** README.md や nodejs/node，camelCase のような，訳すべきでない1語か． */
-const isIdentifier = (text) => /^\S+$/.test(text) && /\w[._/\\@:#]\w|[a-z][A-Z]|^[.@#]\w/.test(text);
 
 /** 訳文に残った英単語の表記を原文に合わせる（"ChatGPT" が "CHATGPT" に変わることがある）． */
 function keepCase(translated, source) {

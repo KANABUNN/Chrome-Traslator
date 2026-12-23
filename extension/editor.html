@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ja">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>サイト別の辞書</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --accent: light-dark(#1a5fb4, #8ab8f0);
+      --line: light-dark(#ddd, #444);
+      --muted: light-dark(#666, #aaa);
+      --error: light-dark(#b3261e, #ffb4ab);
+    }
+    body { max-width: 1100px; margin: 0 auto; padding: 24px; font: 14px/1.6 system-ui, sans-serif; }
+    h1 { margin: 0 0 16px; font-size: 22px; }
+    h2 { margin: 0 0 8px; font-size: 16px; }
+    section { margin-bottom: 20px; padding: 16px; border: 1px solid var(--line); border-radius: 8px; }
+    p { margin: 0 0 10px; }
+    [hidden] { display: none !important; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+    .row > input[type="search"] { flex: 1; min-width: 200px; }
+    #message { position: sticky; top: 0; background: Canvas; }
+    .muted { color: var(--muted); }
+    .error { color: var(--error); }
+
+    button, input, select, textarea { font: inherit; }
+    button {
+      padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px;
+      background: light-dark(#f6f6f6, #2c2c2c); color: inherit; cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button:disabled { opacity: 0.5; cursor: default; }
+    input[type="search"], select, textarea { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+    textarea { width: 100%; box-sizing: border-box; resize: vertical; field-sizing: content; min-height: 36px; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    th { text-align: left; font-weight: 600; }
+    th, td { padding: 8px; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+    th:nth-child(3) { width: 72px; }
+    th:nth-child(4) { width: 64px; }
+    .mark { color: var(--muted); font-size: 0.85em; }
+
+    dialog { width: min(720px, 90vw); padding: 20px; border: 1px solid var(--line); border-radius: 8px; }
+    dialog textarea { height: 280px; field-sizing: fixed; margin-bottom: 10px; }
+  </style>
+
+  <h1>サイト別の辞書</h1>
+  <p id="message" role="status"></p>
+
+  <section>
+    <h2>保存先</h2>
+    <p id="place"></p>
+    <div class="row">
+      <button id="allow" hidden>フォルダを使う許可を出す</button>
+      <button id="pick">フォルダを選ぶ</button>
+      <button id="unpick" hidden>ブラウザーの中に戻す</button>
+    </div>
+  </section>
+
+  <section id="dictionary" hidden>
+    <div class="row">
+      <label>サイト <select id="site"></select></label>
+      <span id="total" class="muted"></span>
+    </div>
+    <div class="row">
+      <button id="request">AIへの依頼文をコピー</button>
+      <button id="import">取り込む</button>
+      <button id="export">書き出す</button>
+      <button id="remove">このサイトの辞書を削除</button>
+    </div>
+
+    <div class="row">
+      <input id="search" type="search" placeholder="英文・和訳を検索" aria-label="英文・和訳を検索">
+      <select id="maker" aria-label="訳の作成者">
+        <option value="">すべての訳</option>
+        <option value="machine">機械翻訳のまま</option>
+        <option value="ai">AIの訳</option>
+        <option value="user">手直しした訳</option>
+      </select>
+      <button id="previous">前へ</button>
+      <span id="range" class="muted"></span>
+      <button id="next">次へ</button>
+    </div>
+    <p class="muted">
+      <span class="mark">&lt;a1&gt;…&lt;/a1&gt;</span> はリンク，<span class="mark">&lt;b1&gt;…&lt;/b1&gt;</span> は太字など，<span
+        class="mark">&lt;c1/&gt;</span> はコード，<span class="mark">&lt;i1/&gt;</span> は画像の位置です．リンクとコードの目印は，和訳にも必要です．
+    </p>
+    <table>
+      <thead>
+        <tr><th>英文</th><th>和訳</th><th>作成者</th><th></th></tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+
+  <template id="row">
+    <tr>
+      <td class="en" lang="en"></td>
+      <td><textarea rows="1" aria-label="和訳"></textarea><span class="error" role="alert"></span></td>
+      <td class="by"></td>
+      <td><button>削除</button></td>
+    </tr>
+  </template>
+
+  <dialog id="importer">
+    <form method="dialog">
+      <h2>辞書を取り込む</h2>
+      <p>AIの回答をそのまま貼り付けるか，書き出したファイルを選んでください．手直しした訳は，AIの訳で上書きしません．</p>
+      <textarea id="pasted" aria-label="取り込む内容" placeholder='[{"en": "Sign up", "ja": "登録"}]'></textarea>
+      <div class="row">
+        <input id="file" type="file" accept=".json,.txt" aria-label="ファイルを選ぶ">
+      </div>
+      <p id="import-error" class="error" role="alert"></p>
+      <div class="row">
+        <button value="import">取り込む</button>
+        <button value="cancel">キャンセル</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="editor.js"></script>
+</html>

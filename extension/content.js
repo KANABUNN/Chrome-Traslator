@@ -15,11 +15,14 @@
     img, picture, video, audio, iframe, object, embed, [role="textbox"], [contenteditable]:not([contenteditable="false"])`;
   const LINK = 'a[href], button, summary, label, [role="button"], [role="link"], [onclick], [tabindex]';
 
+  let site = null; // どのサイトの辞書を使うか
   let active = false;
   let located = true; // 集めた段落のうち，どれが画面に近いかを判定し終えたか
   let busy = false;
   let done = 0;
   let failed = 0;
+  let known = 0; // 辞書にあった文の数
+  let added = 0; // 新しく訳した文の数
   let error = null;
   let queue = []; // 翻訳待ちの段落
   let waiting = new Map(); // 要素 → その中の，まだ画面から遠い段落
@@ -176,9 +179,11 @@
       const batch = queue.splice(0, BATCH).filter((unit) => !unit.released);
       if (!batch.length) continue;
       const reply = await chrome.runtime
-        .sendMessage({ to: 'background', units: batch.map((unit) => unit.nodes) })
+        .sendMessage({ to: 'background', type: 'translate', site, units: batch.map((unit) => unit.nodes) })
         .catch((e) => ({ error: e.message }));
       if (reply.error) error = reply.error;
+      known += reply.known ?? 0;
+      added += reply.added ?? 0;
       onMutations(observer.takeRecords()); // 待っている間にページ側で起きた変化を先に処理する
       batch.forEach((unit, i) => {
         if (unit.released) return;
@@ -357,7 +362,7 @@
   function start() {
     if (active) return;
     active = true;
-    done = failed = 0;
+    done = failed = known = added = 0;
     error = null;
     observer.observe(document.documentElement, OBSERVED); // bodyごと差し替えるサイトがあるので，その外側を見る
     collect(document.body);
@@ -379,8 +384,11 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
-    if (message.type === 'start') start();
+    if (message.type === 'start') {
+      site = message.site;
+      start();
+    }
     if (message.type === 'restore') restore();
-    reply({ active, done, failed, error, remaining: queue.length + (busy || !located ? 1 : 0) });
+    reply({ active, done, failed, known, added, error, remaining: queue.length + (busy || !located ? 1 : 0) });
   });
 })();

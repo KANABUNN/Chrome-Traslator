@@ -1,4 +1,4 @@
-// 閲覧中のページからの依頼を，翻訳を実行するページ（offscreen.html）に取り次ぐ．
+// 閲覧中のページやポップアップからの依頼を，翻訳を実行するページ（offscreen.html）に取り次ぐ．
 
 let creating = null;
 
@@ -15,13 +15,13 @@ async function openOffscreen() {
   await creating;
 }
 
-async function translate(units) {
+async function relay(message) {
   await openOffscreen();
-  return (await chrome.runtime.sendMessage({ to: 'offscreen', units })) ?? { error: '翻訳処理から応答がありません' };
+  return (await chrome.runtime.sendMessage({ ...message, to: 'offscreen' })) ?? { error: '翻訳処理から応答がありません' };
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, reply) => {
   if (message.to !== 'background') return;
-  translate(message.units).then(reply, (error) => reply({ error: error.message }));
+  relay(message).then(reply, (error) => reply({ error: error.message }));
   return true; // 非同期で返事をする
 });
