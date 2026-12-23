@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ja">
+  <meta charset="utf-8">
+  <title>英日ページ翻訳</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { width: 260px; margin: 0; padding: 16px; font: 13px/1.6 system-ui, sans-serif; }
+    button {
+      width: 100%; padding: 9px; border: 0; border-radius: 6px;
+      background: #1a5fb4; color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+    }
+    button:hover { background: #164f96; }
+    button:focus-visible { outline: 2px solid #1a5fb4; outline-offset: 2px; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    p { margin: 12px 0 0; }
+    progress { width: 100%; margin-top: 12px; accent-color: #1a5fb4; }
+    .error { color: light-dark(#b3261e, #ffb4ab); }
+  </style>
+  <button id="toggle" disabled>このページを翻訳</button>
+  <progress id="progress" hidden></progress>
+  <p id="message" role="status"></p>
+  <script type="module" src="popup.js"></script>
+</html>
