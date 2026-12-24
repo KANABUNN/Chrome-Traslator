@@ -18,7 +18,7 @@
     p { margin: 0 0 10px; }
     [hidden] { display: none !important; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
-    .row > input[type="search"] { flex: 1; min-width: 200px; }
+    .row > :is([type="search"], [type="password"], progress) { flex: 1; min-width: 200px; }
     #message { position: sticky; top: 0; background: Canvas; }
     .muted { color: var(--muted); }
     .error { color: var(--error); }
@@ -30,7 +30,7 @@
     }
     button:hover { border-color: var(--accent); }
     button:disabled { opacity: 0.5; cursor: default; }
-    input[type="search"], select, textarea { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+    input[type="search"], input[type="password"], select, textarea { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
     textarea { width: 100%; box-sizing: border-box; resize: vertical; field-sizing: content; min-height: 36px; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
@@ -64,6 +64,7 @@
       <span id="total" class="muted"></span>
     </div>
     <div class="row">
+      <button id="retranslate">AIで訳し直す</button>
       <button id="request">AIへの依頼文をコピー</button>
       <button id="import">取り込む</button>
       <button id="export">書き出す</button>
@@ -115,6 +116,31 @@
       <div class="row">
         <button value="import">取り込む</button>
         <button value="cancel">キャンセル</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="retranslator">
+    <form method="dialog">
+      <h2>AIで訳し直す</h2>
+      <p id="target"></p>
+      <div id="sending">
+        <p>英文とサイト名を，外部の<span id="service"></span>に送ります．個人的な内容が含まれていないかを確かめてください．料金は，APIキーの持ち主に請求されます．手直しした訳は，送らず，上書きもしません．</p>
+        <label id="key-entry" class="row">
+          APIキー
+          <input id="key" type="password" autocomplete="off" required pattern="\s*[!-~]+\s*" title="半角の英数字と記号だけの，1続きの文字です">
+        </label>
+        <p class="muted">キーは，Chromeを閉じるまで覚えます．ディスクには書き込みません．はじめて送るときは，Chromeが，送り先へのアクセスの許可を求めます．失敗したときに，理由を読むために使います．</p>
+        <p id="refused" role="alert" hidden>許可されなかったので，まだ送っていません．許可がなくても，もう一度「送る」を押せば送れます．その場合は，失敗したときに，理由を示せないことがあります．</p>
+      </div>
+      <div id="working" class="row" hidden>
+        <progress id="progress" aria-label="進み具合"></progress>
+        <span id="count" role="status"></span>
+      </div>
+      <div class="row">
+        <button id="send" value="send">送る</button>
+        <button id="stop" value="cancel" formnovalidate></button>
+        <button id="forget" type="button">覚えているキーを消す</button>
       </div>
     </form>
   </dialog>
