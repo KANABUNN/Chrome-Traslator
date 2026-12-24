@@ -1,8 +1,10 @@
-// 辞書の編集画面．保存先の選択，訳の手直し，AIとのやり取りに使う書き出しと取り込みを行う．
+// 辞書の編集画面．保存先の選択，訳の手直し，AIでの訳し直し，書き出しと取り込みを行う．
 
 import { merge, RANK } from './dictionary.js';
+import { forgetKey, getKey, keepKey, requestReading, RULES, SERVICE, translateTexts } from './llm.js';
 import { findFault } from './marks.js';
 import {
+  appendEntries,
   changeBook,
   fileName,
   formatBook,
@@ -17,7 +19,9 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const PAGE_SIZE = 50;
-const REQUEST_SIZE = 100; // AIに一度に頼む項目の数
+const REQUEST_SIZE = 100; // 依頼文に入れる項目の数
+const BATCH_SIZE = 25; // 「AIで訳し直す」で，1回に送る文の数．1回分が届くたびに，辞書に入れる
+const PARALLEL = 4; // 同時に送る数
 const MAKERS = { machine: '機械翻訳', ai: 'AI', user: '手直し' };
 
 let site = decodeURIComponent(location.hash.slice(1));
@@ -114,7 +118,7 @@ async function showSite() {
   } else {
     say('まだ辞書がありません．英語のページを翻訳すると，ここに記録されます．');
   }
-  for (const id of ['request', 'import', 'export', 'remove']) $(id).disabled = !readable;
+  for (const id of ['retranslate', 'request', 'import', 'export', 'remove']) $(id).disabled = !readable;
   showEntries();
 }
 
@@ -126,17 +130,26 @@ on('site', 'change', async () => {
 // ほかのタブで翻訳して戻ってきたら，増えた分を表示する．入力の途中なら，消さないよう，そのままにする
 document.addEventListener('visibilitychange', guarded(async () => {
   const editing = [...$('rows').querySelectorAll('textarea')].some((ja) => ja.value !== ja.defaultValue);
-  if (!document.hidden && !editing && !$('importer').open) await showPlace();
+  if (!document.hidden && !editing && !document.querySelector('dialog[open]')) await showPlace();
 }));
 
 // ---- 一覧と手直し ----
 
-function matchingEntries() {
+/** 表示中の条件に合う項目． */
+function matchingEntries(list = entries) {
   const words = $('search').value.toLowerCase();
   const maker = $('maker').value;
-  return entries.filter(
+  return list.filter(
     ({ en, ja, by }) => (!maker || by === maker) && (en.toLowerCase().includes(words) || ja.toLowerCase().includes(words)),
   );
+}
+
+/** 表示中の条件に合う，機械翻訳のままの項目．ほかの画面で直したばかりの訳を含めないよう，辞書を読み直して選ぶ． */
+async function findMachine() {
+  const book = await loadBook(site);
+  const machine = matchingEntries(book.entries).filter(({ by }) => by === 'machine');
+  if (!machine.length) say('表示中の条件に，機械翻訳のままの訳はありません．');
+  return machine;
 }
 
 function showTotal() {
@@ -220,19 +233,111 @@ on('remove', 'click', async () => {
   await openSite('');
 });
 
-// ---- AIへの依頼と取り込み ----
+// ---- AIでの訳し直し ----
+
+let texts = []; // 訳し直す英文
+
+on('retranslate', 'click', async () => {
+  texts = (await findMachine()).map(({ en }) => en);
+  if (!texts.length) return;
+  $('target').textContent = `${site} の辞書から，表示中の条件に合う機械翻訳 ${texts.length}件を訳し直します．`;
+  $('service').textContent = SERVICE;
+  await showSending();
+  $('retranslator').showModal();
+});
+
+/** 送る前の画面にする．キーを覚えていれば，入力欄は出さない．refused は，返事を読む許可を断られた直後か． */
+async function showSending(refused = false) {
+  const kept = Boolean(await getKey());
+  $('refused').hidden = !refused;
+  $('key').value = '';
+  $('key-entry').hidden = $('key').disabled = kept;
+  $('forget').hidden = !kept;
+  $('sending').hidden = $('send').disabled = false;
+  $('working').hidden = true;
+  $('stop').textContent = 'キャンセル';
+}
+
+/** 訳し直している間の画面にする．done は，返事が届いた英文の数． */
+function showWorking(done) {
+  $('sending').hidden = $('send').disabled = $('forget').hidden = true;
+  $('working').hidden = false;
+  if (done) $('progress').value = done / texts.length;
+  else $('progress').removeAttribute('value'); // 最初の返事が届くまでは，動いていることだけを示す
+  $('count').textContent = `${done} / ${texts.length}件`;
+  $('stop').textContent = '途中でやめる';
+}
+
+on('forget', 'click', async () => {
+  await forgetKey();
+  await showSending();
+  $('key').focus();
+});
+
+on('retranslator', 'submit', async (event) => {
+  if (event.submitter.value !== 'send') return;
+  event.preventDefault(); // 終わるまで閉じない
+  $('send').disabled = true;
+  const stopper = new AbortController();
+  // close イベントは，次に画面が描かれるまで届かないので，閉じた瞬間に届くほうを使う
+  $('retranslator').addEventListener('beforetoggle', () => stopper.abort(), { once: true });
+  let key = await getKey();
+  if (!key) {
+    key = $('key').value.trim();
+    await keepKey(key);
+    const allowed = await requestReading();
+    // 許可がなくても送れるが，断ったのに送られては驚くので，もう一度「送る」を押してもらう
+    if (!allowed && $('refused').hidden) return showSending(true);
+  }
+  showWorking(0);
+  const { translated, faulty, unanswered, failure } = await retranslate(key, stopper.signal);
+  const left = texts.length - translated;
+  const stopped = failure?.name === 'AbortError'; // ユーザーがやめた
+  $('retranslator').close();
+  await openSite(site);
+  say(
+    (stopped ? '途中でやめました．' : (failure?.message ?? '')) +
+      `${translated}件を訳し直しました．` +
+      (faulty ? `目印が合わない${faulty}件は，辞書に入れていません．` : '') +
+      (unanswered ? `${unanswered}件は，AIが訳を返しませんでした．` : '') +
+      (left ? `もう一度押すと，残りの${left}件を送ります．` : ''),
+    Boolean(failure) && !stopped,
+  );
+});
+
+/** 英文を分けて送り，返事が届くたびに辞書へ入れる．失敗したら，新しく送るのをやめ，返事を待っている分だけを受け取る． */
+async function retranslate(key, signal) {
+  const rest = [...texts];
+  const result = { translated: 0, faulty: 0, unanswered: 0, failure: null };
+  let done = 0;
+
+  async function work() {
+    while (rest.length) {
+      const batch = rest.splice(0, BATCH_SIZE);
+      const received = await translateTexts(site, batch, key, signal);
+      const usable = received.filter(({ en, ja }) => !findFault(en, ja));
+      await appendEntries(site, usable.map((entry) => ({ ...entry, by: 'ai' }))); // 人が直した訳は，上書きされない
+      result.translated += usable.length;
+      result.faulty += received.length - usable.length;
+      result.unanswered += batch.length - received.length;
+      done += batch.length;
+      showWorking(done);
+    }
+  }
+
+  function stop(error) {
+    result.failure ??= error;
+    rest.length = 0;
+  }
+  await Promise.all(Array.from({ length: PARALLEL }, () => work().catch(stop)));
+  return result;
+}
+
+// ---- 好きなAIへの依頼と取り込み ----
 
 const requestText = (items) => `Webサイト「${site}」を日本語に訳すための辞書を作っています．
-下のJSONの各項目に，英文（en）の和訳を ja として加え，JSONの配列だけを返してください．
-英文は，ほぼページに出てくる順に並んでいます．サイトの内容に合った，自然で正確な日本語にしてください．
-
-- en は1文字も変えない．
-- <a1>…</a1>（リンク）と <b1>…</b1>（太字など）は，ja でも対応する語句を同じ目印で囲む．
-- <c1/>（コードなど）と <i1/>（画像）は，ja でもふさわしい位置に1回だけ置く．
-- 数字は，en と同じ書き方で残す．
-- 製品名やコマンドなど，訳すべきでない語は英語のまま残す．
-
-例：{"en":"Read the <a1>docs</a1> or run <c2/>.","ja":"<a1>ドキュメント</a1>を読むか、<c2/> を実行してください。"}
+下のJSONの各項目に，英文（en）の和訳を ja として加え，JSONの配列だけを返してください．en は1文字も変えないでください．
+${RULES}
 
 [
 ${items.map(({ en }) => JSON.stringify({ en })).join(',\n')}
@@ -240,8 +345,8 @@ ${items.map(({ en }) => JSON.stringify({ en })).join(',\n')}
 `;
 
 on('request', 'click', async () => {
-  const machine = matchingEntries().filter((entry) => entry.by === 'machine');
-  if (!machine.length) return say('表示中の条件に，機械翻訳のままの訳はありません．');
+  const machine = await findMachine();
+  if (!machine.length) return;
   const items = machine.slice(0, REQUEST_SIZE);
   await navigator.clipboard.writeText(requestText(items));
   const left = machine.length - items.length;

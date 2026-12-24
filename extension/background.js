@@ -50,6 +50,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 // オンにしたら，開いているページもすぐに翻訳する．許可を求める画面が出るとポップアップは閉じるので，ここで行う
 chrome.permissions.onAdded.addListener(async ({ origins }) => {
+  if (!origins?.length) return; // サイトではなく，storage の許可（llm.js を参照）
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true, url: origins });
   if (!tab) return;
   const { error } = await relay({ type: 'open', site: siteOf(tab.url) });
